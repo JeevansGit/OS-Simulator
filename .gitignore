@@ -1,0 +1,8 @@
+*.class
+swapfile
+hello.txt
+.vscode/
+.DS_Store
+.idea/
+*.iml
+out/
