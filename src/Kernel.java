@@ -1,17 +1,16 @@
-import java.util.LinkedList;
 import java.util.Random;
 
 public class Kernel extends Process {
 
-    private Scheduler scheduler;
+    private final Scheduler scheduler;
     private VFS vfs = new VFS();
     private Random rand  = new Random();
     static boolean[] freePages = new boolean[1024];
     private int swapFileId = -1;
     private int nextSwapPage = 0;
+
+
     public Kernel(UserlandProcess[] startup) {
-        // implement here
-        //initalize
         PCB[] PCB = new PCB[startup.length];
         for (int i = 0; i < startup.length; i++) {
             String name = startup[i].getClass().getSimpleName();
@@ -21,48 +20,77 @@ public class Kernel extends Process {
         swapFileId = vfs.Open("file swapfile");
     }
 
-    @Override
-    public void main() {
-        while (true) { // Warning on infinite loop is OK...
-            switch (OS.currentCall) { // get a job from OS, do it
-                case SwitchProcess -> { SwitchProcess(); OS.retVal = 0; }
-                case Exit -> { Exit(); OS.retVal = 0; }
-                case GetPID -> GetPid();
-                case Sleep -> { Sleep((int) OS.parameters.get(0)); OS.retVal = 0; }
-                case CreateProcess -> CreateProcess((UserlandProcess) OS.parameters.get(0), (OS.PriorityType) OS.parameters.get(1));
-                case Open -> Open((String) OS.parameters.get(0));
-                case Close -> { Close((int) OS.parameters.get(0)); OS.retVal = 0; }
-                case Read -> Read((int) OS.parameters.get(0), (int) OS.parameters.get(1));
-                case Seek -> { Seek((int) OS.parameters.get(0), (int) OS.parameters.get(1)); OS.retVal = 0; }
-                case Write -> Write((int) OS.parameters.get(0), (byte[]) OS.parameters.get(1));
-                case GetPIDByName -> GetPidByName((String) OS.parameters.get(0));
-                case SendMessage -> { SendMessage((KernelMessage) OS.parameters.get(0)); OS.retVal = 0; }
-                case WaitForMessage -> WaitForMessage();
-                case AllocateMemory -> OS.retVal = AllocateMemory((int) OS.parameters.get(0));
-                case GetMapping -> GetMapping((int) OS.parameters.get(0));
-                case FreeMemory -> OS.retVal = FreeMemory((int) OS.parameters.get(0), (int) OS.parameters.get(1));
-
-            }
-
-            // call start() on the next process to run (
-            if (scheduler.currentlyRunning != null) {
-                scheduler.currentlyRunning.start();
-            }
-
-            // Call stop() o that only one process is running
-            stop();
+   @Override
+public void main() {
+    while (true) {
+        handleCall();
+        // run the process the scheduler picked
+        if (scheduler.currentlyRunning != null) {
+            scheduler.currentlyRunning.start();
         }
+        // stop the kernel so only one process runs
+        stop();
+    }
+}
+
+private void handleCall() {
+    PCB before = scheduler.currentlyRunning;
+
+    switch (OS.currentCall) {
+        // VOID CALLS: the kernel does the task and nothing useful comes back.
+        // retVal = 0 only signals "finished" so the caller stops waiting.
+        case SwitchProcess  -> { SwitchProcess(); OS.retVal = 0; }
+        case Exit           -> { Exit(); OS.retVal = 0; }
+        case Sleep          -> { Sleep(intArg(0)); OS.retVal = 0; }
+        case Close          -> { Close(intArg(0)); OS.retVal = 0; }
+        case Seek           -> { Seek(intArg(0), intArg(1)); OS.retVal = 0; }
+        case SendMessage    -> { SendMessage((KernelMessage) OS.parameters.get(0)); OS.retVal = 0; }
+
+        // PROCESS CALLS: the kernel method sets retVal to a real answer (a PID)
+        case GetPID         -> GetPid();
+        case GetPIDByName   -> GetPidByName(strArg(0));
+        case CreateProcess  -> CreateProcess((UserlandProcess) OS.parameters.get(0),
+                                             (OS.PriorityType) OS.parameters.get(1));
+
+        // DEVICE CALLS: open a file or random device, then read/write its bytes
+        case Open           -> Open(strArg(0));
+        case Read           -> Read(intArg(0), intArg(1));
+        case Write          -> Write(intArg(0), (byte[]) OS.parameters.get(1));
+
+        // MESSAGE CALLS: WaitForMessage picks up mail from another process
+        case WaitForMessage -> WaitForMessage();
+
+        // MEMORY CALLS: allocate, free, and map pages
+        case AllocateMemory -> OS.retVal = AllocateMemory(intArg(0));
+        case FreeMemory     -> OS.retVal = FreeMemory(intArg(0), intArg(1));
+        case GetMapping     -> GetMapping(intArg(0));
     }
 
-    private void SwitchProcess() {
-        //clear the TLB on every task switch
-        for(int i = 0; i < Hardware.TLB.length; i++){
-            for(int j = 0; j < Hardware.TLB[i].length; j++){
-                Hardware.TLB[i][j] = -1; //Clear TLB
+    // any call that changed the running process (Switch, Sleep, Exit,
+    // WaitForMessage) must clear the TLB so the next process can't
+    // reuse the previous process's cached translations
+    if (scheduler.currentlyRunning != before) {
+        flushTLB();
+    }
+}
+
+// helpers that pull typed arguments out of OS.parameters
+private int intArg(int i)    { return (int) OS.parameters.get(i); }
+private String strArg(int i) { return (String) OS.parameters.get(i); }
+
+// delegates to the scheduler; the TLB flush happens in handleCall()
+private void SwitchProcess() {
+    scheduler.switchProcess();
+}
+
+// sets every TLB entry to -1 so the next access is a miss
+private void flushTLB() {
+        for (int[] TLB_entry : Hardware.TLB) {
+            for (int j = 0; j < TLB_entry.length; j++) {
+                TLB_entry[j] = -1;
             }
         }
-        scheduler.switchProcess();
-    }
+}
 
     private void Exit() {
         PCB currentlyRunning = scheduler.currentlyRunning;
