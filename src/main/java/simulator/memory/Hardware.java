@@ -8,44 +8,75 @@ import java.util.function.IntUnaryOperator;
 public final class Hardware {
     public static final int PAGE_SIZE = 1024;
     public static final int FRAMES = 1024;
-    private final byte[] memory = new byte[FRAMES * PAGE_SIZE];
+    private final byte[] memory;
+    final FrameTable frameTable;
     private final int[] pages = {-1, -1};
-    private final int[] frames = {-1, -1};
+    private final int[] tlbFrames = {-1, -1};
     private final Random random;
+    private long tlbHits;
+    private long tlbMisses;
 
     public Hardware(Random random) {
+        this(random, PagingConfig.defaults());
+    }
+
+    public Hardware(Random random, PagingConfig config) {
         this.random = random;
+        memory = new byte[config.frames() * PAGE_SIZE];
+        frameTable = new FrameTable(config);
+    }
+
+    public long tlbHits() {
+        return tlbHits;
+    }
+
+    public long tlbMisses() {
+        return tlbMisses;
     }
 
     public void flushTlb() {
         Arrays.fill(pages, -1);
-        Arrays.fill(frames, -1);
+        Arrays.fill(tlbFrames, -1);
+    }
+
+    // A reused frame may still be cached by the process causing its eviction.
+    void invalidateFrame(int frame) {
+        for (int i = 0; i < tlbFrames.length; i++) {
+            if (tlbFrames[i] == frame) {
+                pages[i] = -1;
+                tlbFrames[i] = -1;
+            }
+        }
     }
 
     public void cache(int page, int frame) {
         int slot = random.nextInt(pages.length);
         pages[slot] = page;
-        frames[slot] = frame;
+        tlbFrames[slot] = frame;
     }
 
-    private int translate(int address, IntUnaryOperator resolveMiss) {
+    private int translate(int address, boolean write, IntUnaryOperator resolveMiss) {
         // Floor division prevents a negative address from hitting virtual page zero.
         int page = Math.floorDiv(address, PAGE_SIZE);
         for (int i = 0; i < pages.length; i++) {
-            if (pages[i] == page && frames[i] >= 0) {
-                return frames[i] * PAGE_SIZE + address % PAGE_SIZE;
+            if (pages[i] == page && tlbFrames[i] >= 0) {
+                tlbHits++;
+                frameTable.access(tlbFrames[i], write);
+                return tlbFrames[i] * PAGE_SIZE + address % PAGE_SIZE;
             }
         }
+        tlbMisses++;
         int frame = resolveMiss.applyAsInt(page);
+        frameTable.access(frame, write);
         return frame * PAGE_SIZE + address % PAGE_SIZE;
     }
 
     public byte read(int address, IntUnaryOperator resolveMiss) {
-        return memory[translate(address, resolveMiss)];
+        return memory[translate(address, false, resolveMiss)];
     }
 
     public void write(int address, byte value, IntUnaryOperator resolveMiss) {
-        memory[translate(address, resolveMiss)] = value;
+        memory[translate(address, true, resolveMiss)] = value;
     }
 
     byte[] copyFrame(int frame) {

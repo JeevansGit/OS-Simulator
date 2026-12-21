@@ -1,6 +1,5 @@
 package simulator.kernel;
 
-import simulator.memory.PageTable;
 import simulator.process.UserlandProcess;
 
 import java.time.Clock;
@@ -118,19 +117,6 @@ final class Scheduler {
     void wakeUp(int pid) {
         PCB process = waiting.remove(pid);
         if (process != null) enqueue(process);
-    }
-
-    PageTable victim() {
-        PCB[] candidates = processes.values().toArray(PCB[]::new);
-        if (candidates.length == 0) return null;
-        int start = random.nextInt(candidates.length);
-        for (int i = 0; i < candidates.length; i++) {
-            PCB candidate = candidates[(start + i) % candidates.length];
-            if (candidate != current && candidate.pages.hasResidentPage()) {
-                return candidate.pages;
-            }
-        }
-        return null;
     }
 
     boolean hasProcesses() {
