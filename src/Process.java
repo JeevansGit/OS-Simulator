@@ -1,83 +1,80 @@
 import java.util.concurrent.Semaphore;
-//imported semaphore
-public abstract class Process implements Runnable{
-    private  Semaphore semaphore = new Semaphore(0);
-    private  Thread thread;
-    private boolean quantumExpired = false;
+
+public abstract class Process implements Runnable {
+    private final Semaphore semaphore = new Semaphore(0);
+    private Thread thread;
+    private volatile boolean quantumExpired;
+    private boolean terminated;
     static final ThreadLocal<Process> current = new ThreadLocal<>();
 
-    public Process() {
-        this.semaphore = new Semaphore(0);
-        this.quantumExpired = false;
-        this.thread = new Thread(this);
-        this.thread.start();
+    // Only the kernel ends a process. Unwind its blocked call without returning
+    // to user code, even if that code handles ordinary exceptions.
+    private static final class Terminated extends Error {
+        private static final long serialVersionUID = 1L;
     }
 
-
-    /*
-
-    void requestStop() – sets the boolean indicating that this process’ quantum has expired  /did it
-abstract void main() – will represent the main of our “program” /did it
-boolean isStopped() – indicates if the semaphore is 0  /did it
-boolean isDone() – true when the Java thread is not alive    /did it
-void start() – releases (increments) the semaphore, allowing this thread to run  /did it
-void stop() – acquires (decrements) the semaphore, stopping this thread from running  /did it
-void run() – acquire the semaphore, then call main      /did it
-void cooperate() – if the boolean is true, set the boolean to false and call OS.switchProcess()     /did it
-
-     */
     public void requestStop() {
-        // implement here
         quantumExpired = true;
     }
 
-    public abstract void main(); // this is the class your subclasses will implement
+    public abstract void main();
 
     public boolean isStopped() {
-        // implement here
-        if (semaphore.availablePermits() == 0) {
-            return true;
-        } else {
-            return false; // obviously wrong
+        return semaphore.availablePermits() == 0;
+    }
+
+    public synchronized boolean isDone() {
+        return thread != null && !thread.isAlive();
+    }
+
+    public synchronized void start() {
+        if (thread == null) {
+            thread = new Thread(this);
+            thread.start();
         }
-    }
-
-    public boolean isDone() {
-        return !thread.isAlive();
-    }
-
-    public void start() {
-        // implement here
         semaphore.release();
     }
 
     public void stop() {
-        // implement here
-        try {
-            semaphore.acquire();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
+        // An interrupt must never let two processes run at the same time.
+        semaphore.acquireUninterruptibly();
+        checkRunning();
+    }
+
+    void terminate() {
+        terminated = true;
+        semaphore.release();
+    }
+
+    void checkRunning() {
+        if (terminated) {
+            throw new Terminated();
         }
     }
 
+    @Override
     public void run() {
-        // implement here
         current.set(this);
         try {
-            semaphore.acquire();
-            this.main();
-        } catch (Exception e) {}
-        finally {
+            stop();
+            main();
+        } catch (Terminated exit) {
+            // The kernel already released this process's resources.
+        } catch (Exception e) {
+            e.printStackTrace();
+        } finally {
+            // Returning from main or crashing must also give the CPU back.
+            if (this instanceof UserlandProcess && !terminated) {
+                OS.processFinished();
+            }
             current.remove();
         }
     }
 
     public void cooperate() {
-        // implement here
-        if(quantumExpired) {
+        if (quantumExpired) {
             quantumExpired = false;
             OS.switchProcess();
-
         }
     }
 }

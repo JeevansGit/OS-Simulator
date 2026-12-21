@@ -1,9 +1,11 @@
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedList;
 import java.util.Timer;
 import java.util.TimerTask;
 import java.time.Clock;
 import java.util.Random;
+import java.util.concurrent.locks.LockSupport;
 
 
 public class Scheduler {
@@ -47,7 +49,7 @@ public class Scheduler {
         clock = Clock.systemUTC();
     }
 
-    private void stopTimer() {
+    private synchronized void stopTimer() {
         if (currentlyRunning != null) {
             currentlyRunning.requestStop();
         }
@@ -111,7 +113,19 @@ public class Scheduler {
         }
     }
 
-    // Modified to remove from waiting list too
+    // Called by the kernel after the previous call and its cleanup are complete.
+    public void startNextProcess() {
+        // Without an idle process, a fault can leave only sleeping processes.
+        // No one can issue a new call, so wait here until the first wake-up.
+        while (currentlyRunning == null && !currentlySleeping.isEmpty()) {
+            LockSupport.parkUntil(Collections.min(currentlySleeping.values()));
+            switchProcess();
+        }
+        if (currentlyRunning != null) {
+            currentlyRunning.start();
+        }
+    }
+
     public synchronized void Exit() {
         if (currentlyRunning != null) {
             pcbMap.remove(currentlyRunning.pid);
@@ -166,15 +180,15 @@ public class Scheduler {
         return -1;
     }
 
-    //put processes in an array randomly pick one skip nulls or currently running if any page has physical mem retunr it else null
+    // Visit each candidate once so unlucky draws cannot hide a resident page.
     public synchronized PCB getRandomProcess() {
-        if (pcbMap.isEmpty()) return null;
+        PCB[] processes = pcbMap.values().toArray(new PCB[0]);
+        if (processes.length == 0) return null;
 
-        Object[] process= pcbMap.values().toArray();
-        for (int tries = 0; tries < process.length; tries++) {
-            PCB candidate = (PCB) process[rand.nextInt(process.length)];
-
-            if (candidate == null || candidate == currentlyRunning) continue;
+        int start = rand.nextInt(processes.length);
+        for (int i = 0; i < processes.length; i++) {
+            PCB candidate = processes[(start + i) % processes.length];
+            if (candidate == currentlyRunning) continue;
 
             for (VirtualToPhysicalMapping mapping : candidate.pageTable) {
                 if (mapping != null && mapping.physicalPage != -1) {
@@ -184,7 +198,6 @@ public class Scheduler {
         }
         return null;
     }
-
 
     public synchronized PCB getPcbByPid(int pid) {
         return pcbMap.get(pid);

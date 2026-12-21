@@ -81,6 +81,10 @@ public class PCB { // Process Control Block
         UserLandProcess.start();
     }
 
+    void terminate() {
+        UserLandProcess.terminate();
+    }
+
     public void setPriority(OS.PriorityType newPriority) {
         priority = newPriority;
     }

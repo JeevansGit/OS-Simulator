@@ -1,40 +1,43 @@
+import java.util.Arrays;
+
 public class Hardware {
-    static byte [] memory = new byte [1024 * 1024];
-    static int[][] TLB = new int [2][2];
+    static final int PAGE_SIZE = 1024;
+    static byte[] memory = new byte[1024 * PAGE_SIZE];
+    static int[][] TLB = new int[2][2];
 
-    //Make the TLB initalized to -1 rather than 0
-    static{
-        for(int i = 0; i < TLB.length; i++){
-            for(int j = 0; j < TLB[i].length; j++){
-                TLB[i][j] = -1;
-            }
-        }
-    }
-    //Check location return byte if TLB dosnt have it then ask kernel for mapping and try agian
-    public static byte Read(int address){
-        int virtualPageNumber = address / 1024;
-        int pageOffset = address % 1024;
-        for(int i = 0; i < TLB.length; i++){
-            if(TLB[i][0] == virtualPageNumber){
-                int physicalAddress = TLB[i][1] * 1024 + pageOffset;
-                return memory[physicalAddress];
-            }
-        }
-        OS.GetMapping(virtualPageNumber);
-        return Read(address);
+    static {
+        flushTLB();
     }
 
-    //same as read but we store it as a byte value
+    static void flushTLB() {
+        for (int[] entry : TLB) {
+            Arrays.fill(entry, -1);
+        }
+    }
+
+    private static int physicalAddress(int address) {
+        // A terminated process unwinding a finally block cannot use another
+        // process's cached translation.
+        OS.currentUser();
+        // Floor division keeps even -1 on a negative page. An empty TLB entry
+        // also has a page number of -1, so require a valid frame for a hit.
+        int page = Math.floorDiv(address, PAGE_SIZE);
+        while (true) {
+            for (int[] entry : TLB) {
+                if (entry[0] == page && entry[1] >= 0) {
+                    return entry[1] * PAGE_SIZE + address % PAGE_SIZE;
+                }
+            }
+            // The kernel either installs the translation or ends the process.
+            OS.GetMapping(page);
+        }
+    }
+
+    public static byte Read(int address) {
+        return memory[physicalAddress(address)];
+    }
+
     public static void Write(int address, byte value) {
-        int virtualPageNumber = address / 1024;
-        int pageOffset = address % 1024;
-        for (int i = 0; i < TLB.length; i++) {
-            if (TLB[i][0] == virtualPageNumber) {
-                int physicalAddress = TLB[i][1] * 1024 + pageOffset;
-                memory[physicalAddress] = value; return;
-            }
-        }
-        OS.GetMapping(virtualPageNumber);
-        Write(address, value); return;
+        memory[physicalAddress(address)] = value;
     }
 }

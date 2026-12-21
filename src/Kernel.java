@@ -1,183 +1,131 @@
+import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Random;
 
 public class Kernel extends Process {
-
+    private static final int PAGE_SIZE = Hardware.PAGE_SIZE;
     private final Scheduler scheduler;
-    private VFS vfs = new VFS();
-    private Random rand  = new Random();
-    static boolean[] freePages = new boolean[1024];
-    private int swapFileId = -1;
-    private int nextSwapPage = 0;
-
+    private final VFS vfs = new VFS();
+    private final Random rand = new Random();
+    static boolean[] freePages = new boolean[Hardware.memory.length / PAGE_SIZE];
+    private final int swapFileId;
+    private final BitSet usedSwapPages = new BitSet();
 
     public Kernel(UserlandProcess[] startup) {
-        PCB[] PCB = new PCB[startup.length];
+        PCB[] processes = new PCB[startup.length];
         for (int i = 0; i < startup.length; i++) {
             String name = startup[i].getClass().getSimpleName();
-            PCB[i] = new PCB(startup[i], OS.PriorityType.background, name);
+            processes[i] = new PCB(startup[i], OS.PriorityType.background, name);
         }
-        scheduler = new Scheduler(PCB);
+        scheduler = new Scheduler(processes);
         swapFileId = vfs.Open("file swapfile");
     }
 
-   @Override
-public void main() {
-    while (true) {
-        handleCall();
-        // run the process the scheduler picked
-        if (scheduler.currentlyRunning != null) {
-            scheduler.currentlyRunning.start();
+    @Override
+    public void main() {
+        while (true) {
+            handleCall();
+            scheduler.startNextProcess();
+            stop();
         }
-        // stop the kernel so only one process runs
-        stop();
-    }
-}
-
-private void handleCall() {
-    PCB before = scheduler.currentlyRunning;
-
-    switch (OS.currentCall) {
-        // VOID CALLS: the kernel does the task and nothing useful comes back.
-        // retVal = 0 only signals "finished" so the caller stops waiting.
-        case SwitchProcess  -> { SwitchProcess(); OS.retVal = 0; }
-        case Exit           -> { Exit(); OS.retVal = 0; }
-        case Sleep          -> { Sleep(intArg(0)); OS.retVal = 0; }
-        case Close          -> { Close(intArg(0)); OS.retVal = 0; }
-        case Seek           -> { Seek(intArg(0), intArg(1)); OS.retVal = 0; }
-        case SendMessage    -> { SendMessage((KernelMessage) OS.parameters.get(0)); OS.retVal = 0; }
-
-        // PROCESS CALLS: the kernel method sets retVal to a real answer (a PID)
-        case GetPID         -> GetPid();
-        case GetPIDByName   -> GetPidByName(strArg(0));
-        case CreateProcess  -> CreateProcess((UserlandProcess) OS.parameters.get(0),
-                                             (OS.PriorityType) OS.parameters.get(1));
-
-        // DEVICE CALLS: open a file or random device, then read/write its bytes
-        case Open           -> Open(strArg(0));
-        case Read           -> Read(intArg(0), intArg(1));
-        case Write          -> Write(intArg(0), (byte[]) OS.parameters.get(1));
-
-        // MESSAGE CALLS: WaitForMessage picks up mail from another process
-        case WaitForMessage -> WaitForMessage();
-
-        // MEMORY CALLS: allocate, free, and map pages
-        case AllocateMemory -> OS.retVal = AllocateMemory(intArg(0));
-        case FreeMemory     -> OS.retVal = FreeMemory(intArg(0), intArg(1));
-        case GetMapping     -> GetMapping(intArg(0));
     }
 
-    // any call that changed the running process (Switch, Sleep, Exit,
-    // WaitForMessage) must clear the TLB so the next process can't
-    // reuse the previous process's cached translations
-    if (scheduler.currentlyRunning != before) {
-        flushTLB();
-    }
-}
-
-// helpers that pull typed arguments out of OS.parameters
-private int intArg(int i)    { return (int) OS.parameters.get(i); }
-private String strArg(int i) { return (String) OS.parameters.get(i); }
-
-// delegates to the scheduler; the TLB flush happens in handleCall()
-private void SwitchProcess() {
-    scheduler.switchProcess();
-}
-
-// sets every TLB entry to -1 so the next access is a miss
-private void flushTLB() {
-        for (int[] TLB_entry : Hardware.TLB) {
-            for (int j = 0; j < TLB_entry.length; j++) {
-                TLB_entry[j] = -1;
+    private void handleCall() {
+        PCB caller = scheduler.currentlyRunning;
+        try {
+            switch (OS.currentCall) {
+                case SwitchProcess  -> scheduler.switchProcess();
+                case Exit           -> Exit();
+                case Sleep          -> scheduler.Sleep(intArg(0));
+                case Close          -> Close(intArg(0));
+                case Seek           -> Seek(intArg(0), intArg(1));
+                case SendMessage    -> SendMessage((KernelMessage) OS.parameters.get(0));
+                case GetPID         -> OS.retVal = caller.pid;
+                case GetPIDByName   -> OS.retVal = scheduler.GetPidByName(strArg(0));
+                case CreateProcess  -> OS.retVal = scheduler.CreateProcess(
+                        (UserlandProcess) OS.parameters.get(0), (OS.PriorityType) OS.parameters.get(1));
+                case Open           -> OS.retVal = Open(strArg(0));
+                case Read           -> OS.retVal = Read(intArg(0), intArg(1));
+                case Write          -> OS.retVal = Write(intArg(0), (byte[]) OS.parameters.get(1));
+                case WaitForMessage -> OS.retVal = WaitForMessage();
+                case AllocateMemory -> OS.retVal = AllocateMemory(intArg(0));
+                case FreeMemory     -> OS.retVal = FreeMemory(intArg(0), intArg(1));
+                case GetMapping     -> GetMapping(intArg(0));
             }
+        } catch (RuntimeException fault) {
+            // Never charge a failed call to a newly selected process.
+            if (caller == null || caller != scheduler.currentlyRunning) {
+                throw fault;
+            }
+            System.err.println("Terminating PID " + caller.pid + " (" + caller.getName()
+                    + ") during " + OS.currentCall);
+            fault.printStackTrace();
+            Exit();
         }
-}
+
+        if (caller != scheduler.currentlyRunning) {
+            Hardware.flushTLB();
+        }
+    }
+
+    private int intArg(int i)    { return (int) OS.parameters.get(i); }
+    private String strArg(int i) { return (String) OS.parameters.get(i); }
 
     private void Exit() {
-        PCB currentlyRunning = scheduler.currentlyRunning;
-        for(int i = 0; i < currentlyRunning.deviceIDArray.length; i++){
-            if(currentlyRunning.deviceIDArray[i] != -1){
+        PCB process = scheduler.currentlyRunning;
+        for (int i = 0; i < process.deviceIDArray.length; i++) {
+            if (process.deviceIDArray[i] != -1) {
                 Close(i);
             }
         }
-        FreeAllMemory(currentlyRunning);
+        FreeAllMemory(process);
         scheduler.Exit();
-
+        process.terminate();
     }
 
-    private int CreateProcess(UserlandProcess up, OS.PriorityType priority) {
-        int pid = scheduler.CreateProcess(up, priority);
-        OS.retVal = pid;
-        return pid;
-    }
-
-    private void Sleep(int mills) {
-        scheduler.Sleep(mills);
-    }
-
-    private int GetPid() {
-        int pid = scheduler.currentlyRunning.pid;
-        OS.retVal = pid;
-        return pid;
-    }
-
-    //open run the loop and if its -1 fill it if its -1 return it
-    //else return the id
     private int Open(String s) {
-        PCB currentlyRunning = scheduler.currentlyRunning;
-        for(int i = 0; i < currentlyRunning.deviceIDArray.length; i++) {
-            if(currentlyRunning.deviceIDArray[i] == -1){
+        int[] devices = scheduler.currentlyRunning.deviceIDArray;
+        for (int i = 0; i < devices.length; i++) {
+            if (devices[i] == -1) {
                 int vfsID = vfs.Open(s);
-                if(vfsID == -1){
-                    OS.retVal = -1;
-                    return -1;
-                }else{
-                    currentlyRunning.deviceIDArray[i] = vfsID;
-                    OS.retVal = i;
-                    return i;
-                }
+                if (vfsID == -1) return -1;
+                devices[i] = vfsID;
+                return i;
             }
         }
-        OS.retVal = -1;
         return -1;
     }
-    //These all follow the same repetitve action
-    //close and then set id -1
+
+    private int deviceId(int id) {
+        int[] devices = scheduler.currentlyRunning.deviceIDArray;
+        if (id < 0 || id >= devices.length || devices[id] == -1) {
+            throw new IllegalArgumentException("Invalid or closed device ID " + id);
+        }
+        return devices[id];
+    }
+
     private void Close(int id) {
-        PCB currentlyRunning = scheduler.currentlyRunning;
-        vfs.Close(currentlyRunning.deviceIDArray[id]);
-        currentlyRunning.deviceIDArray[id] = -1;
+        vfs.Close(deviceId(id));
+        scheduler.currentlyRunning.deviceIDArray[id] = -1;
     }
 
-    //read through
     private byte[] Read(int id, int size) {
-        PCB currentlyRunning = scheduler.currentlyRunning;
-        byte[] data = vfs.Read(currentlyRunning.deviceIDArray[id], size);
-        OS.retVal = data;
-        return data;
+        return vfs.Read(deviceId(id), size);
     }
 
-    //seek and skip
     private void Seek(int id, int to) {
-        PCB currentlyRunning = scheduler.currentlyRunning;
-        vfs.Seek(currentlyRunning.deviceIDArray[id], to);
+        vfs.Seek(deviceId(id), to);
     }
 
-    //write the byte data
     private int Write(int id, byte[] data) {
-        PCB currentlyRunning = scheduler.currentlyRunning;
-        int result = vfs.Write(currentlyRunning.deviceIDArray[id], data);
-        OS.retVal = result;
-        return result;
+        return vfs.Write(deviceId(id), data);
     }
 
     private void SendMessage(KernelMessage km) {
-        //make a copy
         KernelMessage copy = new KernelMessage(km);
-        //sender copy of curently runninf
         copy.senderPID = scheduler.currentlyRunning.pid;
         PCB target = scheduler.getPcbByPid(copy.targetPID);
-        //null check
-        if(target != null){
+        if (target != null) {
             target.addMessage(copy);
             scheduler.wakeUp(copy.targetPID);
         }
@@ -185,152 +133,143 @@ private void flushTLB() {
 
     private KernelMessage WaitForMessage() {
         KernelMessage km = scheduler.currentlyRunning.getMessage();
-        if(km == null){
+        if (km == null) {
+            // Blocking already selects the next process.
             scheduler.waitForMessage();
-            scheduler.switchProcess();
         }
-        OS.retVal = km;
         return km;
     }
 
-    //moved retval from os to krenel to ensure kernel sets it prevetns crashing
-    private int GetPidByName(String name) {
-        int pid = scheduler.GetPidByName(name);
-        OS.retVal = pid;
-        return pid;
-    }
-
     private void GetMapping(int virtualPage) {
-        PCB currentlyRunning = scheduler.currentlyRunning;
-        VirtualToPhysicalMapping mapping = currentlyRunning.pageTable[virtualPage];
+        VirtualToPhysicalMapping[] table = scheduler.currentlyRunning.pageTable;
+        if (virtualPage < 0 || virtualPage >= table.length) {
+            throw new IllegalArgumentException("Invalid virtual page " + virtualPage);
+        }
+        VirtualToPhysicalMapping mapping = table[virtualPage];
+        if (mapping == null) {
+            throw new IllegalArgumentException("Unallocated virtual page " + virtualPage);
+        }
 
         if (mapping.physicalPage == -1) {
-            // find a free physical page
-            int freePage = -1;
+            int frame = -1;
             for (int i = 0; i < freePages.length; i++) {
                 if (!freePages[i]) {
-                    freePage = i;
+                    frame = i;
                     freePages[i] = true;
                     break;
                 }
             }
-            // no free page found swap one out
-            if(freePage == -1){
-                freePage = swapOut();
+            if (frame == -1) {
+                frame = swapOut();
             }
-            if (freePage == -1) {
-                System.out.println("NO MEMORY");
-                Exit();
-                return;
+            if (frame == -1) {
+                throw new IllegalStateException("No physical page available");
             }
-            // if this page was previously swapped to disk, load it back
+
+            // Record ownership before reading so a failed page-in can be cleaned up.
+            mapping.physicalPage = frame;
+            int offset = frame * PAGE_SIZE;
             if (mapping.onDiskPage != -1) {
-                vfs.Seek(swapFileId, mapping.onDiskPage * 1024);
-                byte[] data = vfs.Read(swapFileId, 1024);
-                System.arraycopy(data, 0, Hardware.memory, freePage * 1024, data.length);
-            } else {
-                // brand new page  zero it out
-                for (int i = freePage * 1024; i < freePage * 1024 + 1024; i++) {
-                    Hardware.memory[i] = 0;
+                vfs.Seek(swapFileId, mapping.onDiskPage * PAGE_SIZE);
+                byte[] data = vfs.Read(swapFileId, PAGE_SIZE);
+                if (data.length != PAGE_SIZE) {
+                    throw new IllegalStateException("Incomplete swap read");
                 }
+                System.arraycopy(data, 0, Hardware.memory, offset, PAGE_SIZE);
+            } else {
+                Arrays.fill(Hardware.memory, offset, offset + PAGE_SIZE, (byte) 0);
             }
-            mapping.physicalPage = freePage;
         }
 
-        int randUpdate = rand.nextInt(2);
-        Hardware.TLB[randUpdate][0] = virtualPage;
-        Hardware.TLB[randUpdate][1] = mapping.physicalPage;
+        int[] entry = Hardware.TLB[rand.nextInt(Hardware.TLB.length)];
+        entry[0] = virtualPage;
+        entry[1] = mapping.physicalPage;
     }
 
-    //pick a physical page copy it to the disk and give it to the page tht needs it
     private int swapOut() {
         PCB victim = scheduler.getRandomProcess();
-
-        // if no victim found we cant swap
         if (victim == null) return -1;
 
-        // find a page in the victim that has a physical page
-        int stolenPage = -1;
-        for (int i = 0; i < victim.pageTable.length; i++) {
-            if (victim.pageTable[i] != null && victim.pageTable[i].physicalPage != -1) {
-                stolenPage = i;
-                break;
+        for (VirtualToPhysicalMapping mapping : victim.pageTable) {
+            if (mapping == null || mapping.physicalPage == -1) continue;
+
+            int slot = mapping.onDiskPage;
+            if (slot == -1) {
+                slot = usedSwapPages.nextClearBit(0);
             }
+            int frame = mapping.physicalPage;
+            int offset = frame * PAGE_SIZE;
+            byte[] data = Arrays.copyOfRange(Hardware.memory, offset, offset + PAGE_SIZE);
+            vfs.Seek(swapFileId, slot * PAGE_SIZE);
+            if (vfs.Write(swapFileId, data) != PAGE_SIZE) {
+                throw new IllegalStateException("Incomplete swap write");
+            }
+            usedSwapPages.set(slot);
+            mapping.onDiskPage = slot;
+            mapping.physicalPage = -1;
+            return frame;
         }
-
-        VirtualToPhysicalMapping victimMapping = victim.pageTable[stolenPage];
-
-        // write victim page to swap file if it doesn't have a disk page yet
-        if (victimMapping.onDiskPage == -1) {
-            victimMapping.onDiskPage = nextSwapPage++;
-        }
-        vfs.Seek(swapFileId, victimMapping.onDiskPage * 1024);
-        byte[] data = new byte[1024];
-        System.arraycopy(Hardware.memory, victimMapping.physicalPage * 1024, data, 0, 1024);
-        vfs.Write(swapFileId, data);
-
-        // free the physical page and return it
-        int freedPage = victimMapping.physicalPage;
-        victimMapping.physicalPage = -1;
-        return freedPage;
+        return -1;
     }
 
-    //Go trhough the currently running process convert from bytes to pages and then check if theres a space for the processs
-    //if not throw error else fit it in the space show that the page is in use and turn  it into a physical paghe
-    //Go trhough the currently running process convert from bytes to pages and then check if theres a space for the processs
-//if not throw error else fit it in the space show that the page is in use and turn  it into a physical paghe
+    // Round positive byte counts up without overflowing for Integer.MAX_VALUE.
+    private int pageCount(int size) {
+        return 1 + (size - 1) / PAGE_SIZE;
+    }
+
     private int AllocateMemory(int size) {
-        PCB currentlyRunning = scheduler.currentlyRunning;
-        int pagesNeeded = size / 1024;
+        if (size <= 0) return -1;
+        VirtualToPhysicalMapping[] table = scheduler.currentlyRunning.pageTable;
+        int pagesNeeded = pageCount(size);
         int count = 0;
-        int startPage = -1;
-        for (int i = 0; i < currentlyRunning.pageTable.length; i++) {
-            if (currentlyRunning.pageTable[i] == null) {
-                if (count == 0) startPage = i;
-                count++;
-                if (count == pagesNeeded) {
-                    break;
+        for (int i = 0; i < table.length; i++) {
+            count = table[i] == null ? count + 1 : 0;
+            if (count == pagesNeeded) {
+                int start = i + 1 - count;
+                for (int page = start; page <= i; page++) {
+                    table[page] = new VirtualToPhysicalMapping();
                 }
-            } else {
-                // reset if we hit a used page
-                count = 0;
-                startPage = -1;
+                return start * PAGE_SIZE;
             }
         }
-        if (startPage == -1) {
-            return -1;
-        }
-        //change from int to VTPM
-        for (int i = 0; i < pagesNeeded; i++) {
-            currentlyRunning.pageTable[startPage + i] = new VirtualToPhysicalMapping();
-        }
-        return startPage * 1024;
+        return -1;
     }
 
-    //Check if it is a physcial page and then free that memory
     private boolean FreeMemory(int pointer, int size) {
-        PCB currentlyRunning = scheduler.currentlyRunning;
-        int startPage = pointer / 1024;
-        int pagesNeeded = size / 1024;
-        for(int i = 0; i < pagesNeeded; i++){ //change to VTPM
-            VirtualToPhysicalMapping mapping = currentlyRunning.pageTable[startPage + i];
-            if(mapping != null && mapping.physicalPage != -1){
-                freePages[mapping.physicalPage] = false;
-                currentlyRunning.pageTable[startPage + i] = null;
-            }
+        if (pointer < 0 || pointer % PAGE_SIZE != 0 || size <= 0) return false;
+        VirtualToPhysicalMapping[] table = scheduler.currentlyRunning.pageTable;
+        int start = pointer / PAGE_SIZE;
+        int pagesNeeded = pageCount(size);
+        if (pagesNeeded > table.length - start) return false;
+
+        // Reject the whole request before changing any page in an invalid range.
+        for (int i = start; i < start + pagesNeeded; i++) {
+            if (table[i] == null) return false;
         }
+        for (int i = start; i < start + pagesNeeded; i++) {
+            releasePage(table, i);
+        }
+        Hardware.flushTLB();
         return true;
     }
 
-    //loop through pageTable for evry vr mapping to physcial clear it out on exit
-    private void FreeAllMemory(PCB currentlyRunning) {
-        for(int i = 0; i < currentlyRunning.pageTable.length; i++){
-            VirtualToPhysicalMapping mapping = currentlyRunning.pageTable[i];
-            if(mapping != null &&  mapping.physicalPage != -1){
-                freePages[mapping.physicalPage] = false;
-                currentlyRunning.pageTable[i] = null;
+    private void FreeAllMemory(PCB process) {
+        for (int i = 0; i < process.pageTable.length; i++) {
+            if (process.pageTable[i] != null) {
+                releasePage(process.pageTable, i);
             }
         }
     }
 
+    private void releasePage(VirtualToPhysicalMapping[] table, int page) {
+        VirtualToPhysicalMapping mapping = table[page];
+        if (mapping.physicalPage != -1) {
+            freePages[mapping.physicalPage] = false;
+        }
+        // A resident page may still own a backing slot after being paged in.
+        if (mapping.onDiskPage != -1) {
+            usedSwapPages.clear(mapping.onDiskPage);
+        }
+        table[page] = null;
+    }
 }
