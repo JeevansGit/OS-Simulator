@@ -25,6 +25,18 @@ class HardwareTest {
     }
 
     @Test
+    void invalidatingOneFramePreservesTheOtherCachedTranslation() {
+        Hardware twoSlots = new Hardware(new Random(1)); // Selects slots 1 and 0.
+        twoSlots.cache(2, 7);
+        twoSlots.cache(3, 8);
+        twoSlots.invalidateFrame(7);
+        twoSlots.read(3 * PAGE_SIZE, page -> fail("Unrelated translation was cleared"));
+        twoSlots.read(2 * PAGE_SIZE, page -> 4);
+        assertEquals(1, twoSlots.tlbHits());
+        assertEquals(1, twoSlots.tlbMisses());
+    }
+
+    @Test
     void negativeByteMissesBothPageZeroAndEmptyEntries() {
         hardware.cache(0, 1);
         assertThrows(IllegalArgumentException.class, () -> hardware.read(-1, page -> {

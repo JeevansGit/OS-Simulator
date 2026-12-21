@@ -8,7 +8,7 @@ import java.util.List;
 /** The first scheduled process creates the selected demo's workers. */
 public final class Demo extends UserlandProcess {
     public static final List<String> NAMES =
-            List.of("piggy", "memory", "pingpong", "priority", "devices");
+            List.of("piggy", "memory", "pingpong", "priority", "devices", "stats");
     private final String selection;
 
     public Demo(String selection) {
@@ -17,6 +17,12 @@ public final class Demo extends UserlandProcess {
 
     @Override
     public void main() {
+        // The measurement has a fixed endpoint, so it needs no idle process.
+        if ("stats".equals(selection)) {
+            PagingDemo.run(os());
+            System.out.println(os().statistics().summary());
+            return;
+        }
         os().createProcess(new IdleProcess(), Priority.BACKGROUND);
         switch (selection) {
             case "piggy" -> {
@@ -25,8 +31,8 @@ public final class Demo extends UserlandProcess {
                 }
             }
             case "memory" -> {
-                os().createProcess(new MemoryTestA(), Priority.REALTIME);
-                os().createProcess(new MemoryTestB(), Priority.REALTIME);
+                os().createProcess(new MemoryDemoA(), Priority.REALTIME);
+                os().createProcess(new MemoryDemoB(), Priority.REALTIME);
             }
             case "pingpong" -> {
                 os().createProcess(new Ping(), Priority.REALTIME);

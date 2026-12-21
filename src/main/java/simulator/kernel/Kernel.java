@@ -3,6 +3,7 @@ package simulator.kernel;
 import simulator.devices.VFS;
 import simulator.memory.Hardware;
 import simulator.memory.MemoryManager;
+import simulator.memory.PagingConfig;
 import simulator.messaging.KernelMessage;
 import simulator.process.UserlandProcess;
 
@@ -25,6 +26,8 @@ final class Kernel {
     private final Semaphore requests = new Semaphore(0);
     private final PrintStream errors;
     private Runnable pending;
+    private long systemCalls;
+    private long contextSwitches;
 
     private static final class Request<T> implements Runnable {
         private final Supplier<T> action;
@@ -40,12 +43,19 @@ final class Kernel {
         }
     }
 
-    Kernel(Scheduler scheduler, Random random, Path swapPath, PrintStream errors) {
+    Kernel(Scheduler scheduler, PagingConfig paging, Path swapPath, PrintStream errors) {
         this.scheduler = scheduler;
         this.errors = errors;
-        hardware = new Hardware(random);
+        // TLB replacement draws never consume the page victim generator's stream.
+        hardware = new Hardware(new Random(paging.seed() ^ 0x544C42L), paging);
         memory = new MemoryManager(hardware, vfs, swapPath);
         os = new OS(this);
+    }
+
+    // Only the scheduled process or kernel runs between semaphore handoffs.
+    Statistics statistics() {
+        return new Statistics(hardware.tlbHits(), hardware.tlbMisses(), memory.pageFaults(),
+                memory.swapReads(), memory.swapWrites(), memory.swapWritesAvoided(), contextSwitches, systemCalls);
     }
 
     void run(UserlandProcess init, boolean automaticTicks) {
@@ -54,12 +64,16 @@ final class Kernel {
             try {
                 createProcess(init, Priority.BACKGROUND);
                 scheduler.switchProcess();
+                int previousPid = -1;
                 while (scheduler.hasProcesses()) {
                     scheduler.awaitSleeper();
                     PCB caller = scheduler.current();
                     if (caller == null) {
                         throw new IllegalStateException("All remaining processes are waiting for messages");
                     }
+                    // Compare actual dispatches, including a wake-up after an idle interval.
+                    if (previousPid != -1 && previousPid != caller.pid) contextSwitches++;
+                    previousPid = caller.pid;
                     caller.program.resume();
                     requests.acquire();
                     handleCall(caller);
@@ -103,6 +117,7 @@ final class Kernel {
     <T> T call(Supplier<T> action) {
         checkCaller();
         UserlandProcess caller = scheduler.current().program;
+        systemCalls++;
         Request<T> request = new Request<>(action);
         submit(request);
         caller.pause();

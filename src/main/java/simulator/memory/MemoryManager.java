@@ -4,7 +4,6 @@ import simulator.devices.VFS;
 
 import java.nio.file.Path;
 import java.util.BitSet;
-import java.util.function.Supplier;
 
 import static simulator.memory.Hardware.PAGE_SIZE;
 
@@ -13,48 +12,60 @@ public final class MemoryManager {
     private final Hardware hardware;
     private final VFS vfs;
     private final int swapFile;
-    private final BitSet frames = new BitSet();
+    private final FrameTable frames;
     private final BitSet swapSlots = new BitSet();
+    private long pageFaults;
+    private long swapReads;
+    private long swapWrites;
+    private long swapWritesAvoided;
 
     public MemoryManager(Hardware hardware, VFS vfs, Path swapPath) {
         this.hardware = hardware;
+        frames = hardware.frameTable;
         this.vfs = vfs;
         swapFile = vfs.open("file " + swapPath);
         if (swapFile < 0) throw new IllegalStateException("Could not open " + swapPath);
     }
 
-    public int map(PageTable table, int page, Supplier<PageTable> victim) {
+    public int map(PageTable table, int page) {
         VirtualToPhysicalMapping mapping = table.mapping(page);
         if (mapping.frame < 0) {
-            int frame = frames.nextClearBit(0);
-            if (frame >= Hardware.FRAMES) frame = evict(victim.get());
-            frames.set(frame);
-            mapping.frame = frame;
+            // A valid page needs a frame. A TLB miss alone does not imply a fault.
+            pageFaults++;
+            int frame = frames.select();
+            if (frames.owner(frame) != null) evict(frame);
             if (mapping.swapSlot >= 0) {
                 vfs.seek(swapFile, mapping.swapSlot * PAGE_SIZE);
                 hardware.loadFrame(frame, vfs.read(swapFile, PAGE_SIZE));
+                swapReads++;
             } else {
                 hardware.clearFrame(frame);
             }
+            frames.install(frame, mapping);
         }
         hardware.cache(page, mapping.frame);
         return mapping.frame;
     }
 
-    private int evict(PageTable table) {
-        VirtualToPhysicalMapping page = table == null ? null : table.firstResident();
-        if (page == null) throw new IllegalStateException("No physical page available");
-
-        int slot = page.swapSlot >= 0 ? page.swapSlot : swapSlots.nextClearBit(0);
-        int frame = page.frame;
-        vfs.seek(swapFile, slot * PAGE_SIZE);
-        if (vfs.write(swapFile, hardware.copyFrame(frame)) != PAGE_SIZE) {
-            throw new IllegalStateException("Incomplete swap write");
+    private void evict(int frame) {
+        VirtualToPhysicalMapping page = frames.owner(frame);
+        if (frames.isDirty(frame)) {
+            int slot = page.swapSlot >= 0 ? page.swapSlot : swapSlots.nextClearBit(0);
+            vfs.seek(swapFile, slot * PAGE_SIZE);
+            if (vfs.write(swapFile, hardware.copyFrame(frame)) != PAGE_SIZE) {
+                throw new IllegalStateException("Incomplete swap write");
+            }
+            swapWrites++;
+            swapSlots.set(slot);
+            page.swapSlot = slot;
+        } else {
+            // Clean data is either all zeros or already saved in its original slot.
+            swapWritesAvoided++;
         }
-        swapSlots.set(slot);
-        page.swapSlot = slot;
-        page.frame = -1;
-        return frame;
+
+        // Keep ownership intact until a required write has succeeded.
+        hardware.invalidateFrame(frame);
+        frames.release(frame);
     }
 
     public boolean free(PageTable table, int pointer, int size) {
@@ -69,12 +80,28 @@ public final class MemoryManager {
     }
 
     private void release(VirtualToPhysicalMapping page) {
-        if (page.frame >= 0) frames.clear(page.frame);
+        if (page.frame >= 0) frames.release(page.frame);
         if (page.swapSlot >= 0) swapSlots.clear(page.swapSlot);
     }
 
+    public long pageFaults() {
+        return pageFaults;
+    }
+
+    public long swapReads() {
+        return swapReads;
+    }
+
+    public long swapWrites() {
+        return swapWrites;
+    }
+
+    public long swapWritesAvoided() {
+        return swapWritesAvoided;
+    }
+
     public int residentPages() {
-        return frames.cardinality();
+        return frames.size();
     }
 
     public int usedSwapSlots() {

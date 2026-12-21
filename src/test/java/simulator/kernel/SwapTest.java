@@ -24,6 +24,11 @@ class SwapTest extends KernelFixture {
             round(os, true, false);
             round(os, false, true);
         });
+
+        Statistics stats = kernel.statistics();
+        assertEquals(5L * EVICTIONS, stats.swapWrites());
+        assertEquals(2L * EVICTIONS, stats.swapReads());
+        assertEquals(5L * 11 * PAGES + stats.swapReads(), stats.pageFaults());
     }
 
     private void round(OS os, boolean reload, boolean free) {

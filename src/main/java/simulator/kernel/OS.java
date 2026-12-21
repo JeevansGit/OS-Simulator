@@ -1,8 +1,11 @@
 package simulator.kernel;
 
+import simulator.memory.PagingConfig;
 import simulator.messaging.KernelMessage;
 import simulator.process.UserlandProcess;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.util.Random;
@@ -19,15 +22,33 @@ public final class OS {
         this.scheduler = kernel.scheduler;
     }
 
-    public static synchronized void startup(UserlandProcess init) {
+    public static void startup(UserlandProcess init) {
+        startup(init, PagingConfig.defaults());
+    }
+
+    public static synchronized void startup(UserlandProcess init, PagingConfig paging) {
         // The live demo owns the working directory's swap file until it exits.
         if (activeKernel != null && activeKernel.isAlive()) {
             throw new IllegalStateException("The OS is already running");
         }
         Scheduler scheduler = new Scheduler(new Random(), Clock.systemUTC(), LockSupport::parkUntil);
-        Kernel kernel = new Kernel(scheduler, new Random(), Path.of("swapfile"), System.err);
+        Kernel kernel = new Kernel(scheduler, paging, Path.of("swapfile"), System.err);
         activeKernel = new Thread(() -> kernel.run(init, true), "simulator-kernel");
         activeKernel.start();
+    }
+
+    /** Run a finite workload with its own swap file and no wall-clock preemption. */
+    public static Statistics measure(UserlandProcess workload, PagingConfig paging) throws IOException {
+        Path swapPath = Files.createTempFile("os-simulator-", ".swap");
+        try {
+            Scheduler scheduler = new Scheduler(new Random(paging.seed()), Clock.systemUTC(),
+                    LockSupport::parkUntil);
+            Kernel kernel = new Kernel(scheduler, paging, swapPath, System.err);
+            kernel.run(workload, false);
+            return kernel.statistics();
+        } finally {
+            Files.deleteIfExists(swapPath);
+        }
     }
 
     private void call(Runnable action) {
@@ -35,6 +56,12 @@ public final class OS {
             action.run();
             return null;
         });
+    }
+
+    /** Read counters without adding a system call to the measurement. */
+    public Statistics statistics() {
+        kernel.checkCaller();
+        return kernel.statistics();
     }
 
     public int createProcess(UserlandProcess program, Priority priority) {
@@ -102,7 +129,7 @@ public final class OS {
     }
 
     public int getMapping(int page) {
-        return kernel.call(() -> kernel.memory.map(scheduler.current().pages, page, scheduler::victim));
+        return kernel.call(() -> kernel.memory.map(scheduler.current().pages, page));
     }
 
     public byte readMemory(int address) {

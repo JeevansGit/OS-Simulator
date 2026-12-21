@@ -63,15 +63,4 @@ public final class PageTable {
         }
         return pages[page];
     }
-
-    public boolean hasResidentPage() {
-        return firstResident() != null;
-    }
-
-    VirtualToPhysicalMapping firstResident() {
-        for (VirtualToPhysicalMapping mapping : pages) {
-            if (mapping != null && mapping.frame >= 0) return mapping;
-        }
-        return null;
-    }
 }

@@ -3,7 +3,7 @@ package simulator.demos;
 import simulator.memory.Hardware;
 import simulator.process.UserlandProcess;
 
-final class MemoryTestB extends UserlandProcess {
+final class MemoryDemoB extends UserlandProcess {
     @Override
     public void main() {
         int address = os().allocateMemory(Hardware.PAGE_SIZE);
