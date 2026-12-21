@@ -6,3 +6,7 @@ hello.txt
 .idea/
 *.iml
 out/
+target/
+.classpath
+.project
+.settings/
