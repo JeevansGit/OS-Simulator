@@ -201,4 +201,4 @@ Maven packages `src/main/java` into the JAR and compiles JUnit tests from `src/t
 
 ---
 
-I used Astra to help make this README clearer and easier to read.
+I used ChatGPT's Astra 6.3 to help make this README clearer and easier to read.
