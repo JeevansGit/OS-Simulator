@@ -3,6 +3,7 @@ package simulator.kernel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import simulator.devices.VFS;
 import simulator.process.UserlandProcess;
 
@@ -31,6 +32,8 @@ class FaultTest extends KernelFixture {
                     os.freeMemory(0, 1);
                     os.readMemory(0);
                 }, "Unallocated virtual page"),
+                new Fault("negative read size", os -> os.read(0, -1), "Invalid read size"),
+                new Fault("oversized read", os -> os.read(0, VFS.MAX_READ_BYTES + 1), "Invalid read size"),
                 new Fault("negative device", os -> os.read(-1, 1), "Invalid or closed device ID"),
                 new Fault("device out of range", os -> os.write(10, new byte[1]), "Invalid or closed device ID"),
                 new Fault("unopened device", os -> os.seek(1, 0), "Invalid or closed device ID"),
@@ -79,6 +82,26 @@ class FaultTest extends KernelFixture {
         assertFalse(worker.continued);
         assertTrue(errors.toString().contains(fault.expected), errors::toString);
         assertTrue(errors.toString().contains("\tat simulator."), "Expected a stack trace");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"random", "file"})
+    void hugeReadTerminatesOnlyTheCaller(String driver) {
+        String spec = driver.equals("file") ? "file " + directory.resolve("data.bin") : "random 7";
+        runWithFault(os -> {
+            int parentDevice = os.open("random 123");
+            int childPid = spawn(os, child -> {
+                int id = child.open(spec);
+                assertTrue(id >= 0);
+                child.read(id, Integer.MAX_VALUE);
+                fail("The faulting worker resumed");
+            });
+            os.switchProcess();
+            assertNull(scheduler.find(childPid));
+            assertEquals(8, os.read(parentDevice, 8).length);
+            assertTrue(os.open(spec) >= 0);
+        });
+        assertTrue(errors.toString().contains("Invalid read size " + Integer.MAX_VALUE));
     }
 
     @Test

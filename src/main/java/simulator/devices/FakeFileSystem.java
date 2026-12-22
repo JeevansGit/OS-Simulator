@@ -39,7 +39,7 @@ final class FakeFileSystem implements Device {
     @Override
     public byte[] read(int id, int size) {
         try {
-            byte[] buffer = new byte[size];
+            byte[] buffer = VFS.allocateReadBuffer(size);
             int count = files[id].read(buffer);
             return count == size ? buffer : Arrays.copyOf(buffer, Math.max(0, count));
         } catch (IOException e) {

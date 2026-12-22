@@ -14,7 +14,13 @@ Consider two processes exchanging messages.
 2. Pong sends a reply. The kernel records the sender, copies the payload, appends the message to Ping's queue and makes Ping ready.
 3. When Ping runs again, it retries the receive and takes the oldest message. If a message was already queued on entry, Ping can take it immediately.
 
-An empty ready queue can mean that a sleeper has a future wake-up time. The scheduler waits for that deadline. If all remaining processes are waiting for messages and none can wake up, the kernel reports a deadlock.
+## What happens when no process can run?
+
+I removed the idle worker because it could take a turn while real work was waiting. When the ready queues are empty, the kernel waits until the next sleeper is due to wake up. If every remaining process is waiting for a message, the kernel reports a deadlock. When the last process exits, the simulator stops.
+
+## How large can a device read be?
+
+I capped each read at 100 KiB, the size of one simulated address space. Both the file and random drivers check the size before allocating a Java array. Zero returns an empty array. A negative or oversized request triggers the same process cleanup as a bad device ID. For a larger transfer, use multiple reads.
 
 ## Why add aging to a weighted scheduler?
 
@@ -98,7 +104,7 @@ The optional trace records event order within one boot. Each mapping carries its
 | --- | --- |
 | Scheduler choice, wake-up order and aging | `SchedulerTest`, `SchedulingPolicyTest`, `SchedulerBenchmarkTest` |
 | Thread handoff, messaging and fault containment | `KernelTest`, `KernelMessageTest`, `FaultTest` |
-| Device routing and handles | `VFSTest` |
+| Device routing, read limits and demo shutdown | `VFSTest`, `FaultTest`, `DemoTest` |
 | TLB, page tables, replacement and cleanup | `HardwareTest`, `PageTableTest`, `FrameTableTest`, `PageReplacementTest`, `SwapTest` |
 | Counter consistency and replay | `StatisticsTest`, `EventTraceTest`, `PagingBenchmarkTest` |
 

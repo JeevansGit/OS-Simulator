@@ -27,7 +27,7 @@ final class RandomDevice implements Device {
 
     @Override
     public byte[] read(int id, int size) {
-        byte[] bytes = new byte[size];
+        byte[] bytes = VFS.allocateReadBuffer(size);
         streams[id].nextBytes(bytes);
         return bytes;
     }
