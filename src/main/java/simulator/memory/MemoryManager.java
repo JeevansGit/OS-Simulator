@@ -1,9 +1,11 @@
 package simulator.memory;
 
 import simulator.devices.VFS;
+import simulator.trace.EventTrace;
 
 import java.nio.file.Path;
 import java.util.BitSet;
+import java.util.Objects;
 
 import static simulator.memory.Hardware.PAGE_SIZE;
 
@@ -13,6 +15,7 @@ public final class MemoryManager {
     private final VFS vfs;
     private final int swapFile;
     private final FrameTable frames;
+    private final EventTrace trace;
     private final BitSet swapSlots = new BitSet();
     private long pageFaults;
     private long swapReads;
@@ -20,6 +23,11 @@ public final class MemoryManager {
     private long swapWritesAvoided;
 
     public MemoryManager(Hardware hardware, VFS vfs, Path swapPath) {
+        this(hardware, vfs, swapPath, EventTrace.OFF);
+    }
+
+    public MemoryManager(Hardware hardware, VFS vfs, Path swapPath, EventTrace trace) {
+        this.trace = Objects.requireNonNull(trace);
         this.hardware = hardware;
         frames = hardware.frameTable;
         this.vfs = vfs;
@@ -33,11 +41,13 @@ public final class MemoryManager {
             // A valid page needs a frame. A TLB miss alone does not imply a fault.
             pageFaults++;
             int frame = frames.select();
+            trace.page("PAGE_FAULT", mapping.pid, page, frame, mapping.swapSlot);
             if (frames.owner(frame) != null) evict(frame);
             if (mapping.swapSlot >= 0) {
                 vfs.seek(swapFile, mapping.swapSlot * PAGE_SIZE);
                 hardware.loadFrame(frame, vfs.read(swapFile, PAGE_SIZE));
                 swapReads++;
+                trace.page("SWAP_READ", mapping.pid, page, frame, mapping.swapSlot);
             } else {
                 hardware.clearFrame(frame);
             }
@@ -58,9 +68,11 @@ public final class MemoryManager {
             swapWrites++;
             swapSlots.set(slot);
             page.swapSlot = slot;
+            trace.page("SWAP_WRITE", page.pid, page.number, frame, slot);
         } else {
             // Clean data is either all zeros or already saved in its original slot.
             swapWritesAvoided++;
+            trace.page("CLEAN_EVICTION", page.pid, page.number, frame, page.swapSlot);
         }
 
         // Keep ownership intact until a required write has succeeded.

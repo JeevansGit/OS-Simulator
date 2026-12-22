@@ -15,7 +15,7 @@ class FrameTableTest {
         FrameTable frames = new FrameTable(new PagingConfig(3, policy, 17));
         for (int i = 0; i < 3; i++) {
             assertEquals(i, frames.select());
-            frames.install(i, new VirtualToPhysicalMapping());
+            frames.install(i, new VirtualToPhysicalMapping(1, i));
         }
         return frames;
     }
@@ -26,11 +26,11 @@ class FrameTableTest {
         // All three pages get a second chance on the first pass.
         assertEquals(0, frames.select());
         frames.release(0);
-        frames.install(0, new VirtualToPhysicalMapping());
+        frames.install(0, new VirtualToPhysicalMapping(1, 0));
         frames.access(1, false);
         assertEquals(2, frames.select());
         frames.release(2);
-        frames.install(2, new VirtualToPhysicalMapping());
+        frames.install(2, new VirtualToPhysicalMapping(1, 2));
         assertEquals(1, frames.select());
     }
 
@@ -46,8 +46,8 @@ class FrameTableTest {
     void tlbHitPromotesTheOlderFrameForLru() {
         Hardware hardware = new Hardware(new Random(1), new PagingConfig(2, LRU, 404));
         FrameTable frames = hardware.frameTable;
-        frames.install(0, new VirtualToPhysicalMapping());
-        frames.install(1, new VirtualToPhysicalMapping());
+        frames.install(0, new VirtualToPhysicalMapping(1, 0));
+        frames.install(1, new VirtualToPhysicalMapping(1, 1));
         hardware.cache(0, 0);
         hardware.read(0, page -> fail("Expected a TLB hit"));
         assertEquals(1, frames.select());
@@ -61,7 +61,7 @@ class FrameTableTest {
             int index = frames.select();
             assertEquals(expected.nextInt(3), index);
             frames.release(index);
-            frames.install(index, new VirtualToPhysicalMapping());
+            frames.install(index, new VirtualToPhysicalMapping(1, index));
         }
     }
 
@@ -75,7 +75,7 @@ class FrameTableTest {
         assertEquals(-1, old.frame);
         assertNull(frames.owner(1));
         assertEquals(1, frames.select());
-        frames.install(1, new VirtualToPhysicalMapping());
+        frames.install(1, new VirtualToPhysicalMapping(1, 1));
         assertFalse(frames.isDirty(1));
         assertEquals(0, frames.select());
     }

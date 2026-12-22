@@ -5,6 +5,15 @@ import java.util.function.Consumer;
 public final class PageTable {
     public static final int PAGE_COUNT = 100;
     private final VirtualToPhysicalMapping[] pages = new VirtualToPhysicalMapping[PAGE_COUNT];
+    private final int pid;
+
+    public PageTable() {
+        this(0);
+    }
+
+    public PageTable(int pid) {
+        this.pid = pid;
+    }
 
     // Subtract first to avoid overflowing on large requests.
     private int pageCount(int bytes) {
@@ -20,7 +29,7 @@ public final class PageTable {
             if (count == needed) {
                 int start = i + 1 - count;
                 for (int page = start; page <= i; page++) {
-                    pages[page] = new VirtualToPhysicalMapping();
+                    pages[page] = new VirtualToPhysicalMapping(pid, page);
                 }
                 return start * Hardware.PAGE_SIZE;
             }
