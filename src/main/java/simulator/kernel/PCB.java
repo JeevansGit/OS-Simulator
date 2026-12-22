@@ -14,14 +14,17 @@ final class PCB {
     final int pid;
     final String name;
     final UserlandProcess program;
-    final PageTable pages = new PageTable();
+    final PageTable pages;
     final Queue<KernelMessage> messages = new ArrayDeque<>();
     final int[] devices = new int[VFS.CAPACITY];
     Priority priority;
+    long readySince;
+    long enqueueOrder;
     private int timeouts;
 
     PCB(int pid, UserlandProcess program, Priority priority) {
         this.pid = pid;
+        this.pages = new PageTable(pid);
         this.name = program.getClass().getSimpleName();
         this.program = program;
         this.priority = priority;

@@ -1,48 +1,127 @@
 # OS Simulator
 
-A Java simulator for exploring how a kernel schedules processes, handles system calls and moves virtual pages between memory and disk. Each user process has a Java thread. Semaphores let the kernel choose which thread can run.
+[![Java CI](https://github.com/JeevansGit/OS-Simulator/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/JeevansGit/OS-Simulator/actions/workflows/ci.yml)
 
-## Build and test
+A Java simulator for exploring how a kernel shares one CPU and a limited set of physical frames. Each simulated process has a Java thread, a private address space, a message queue and local device handles.
 
-Use JDK 17 or newer. The Maven Wrapper downloads Maven and the build dependencies on the first run. On macOS or Linux, run these commands from the directory containing `pom.xml`.
+Under CPU contention, switching from weighted scheduling to aging reduced the longest background wait from **67 to 14 turns**. On a memory workload with frequent page reuse, LRU reduced page faults by **42.9%** compared with random replacement. Both results use seed 404.
+
+[Scheduling](#cpu-scheduling) · [Paging](#page-replacement) · [Tracing](#follow-a-page-fault) · [Design decisions](DESIGN.md)
+
+## Build and run
+
+Open the folder containing `pom.xml` in VS Code. With JDK 17 or newer, run these commands from that folder.
 
 ```sh
 ./mvnw clean verify
-java -jar target/os-simulator.jar
+java -jar target/os-simulator.jar stats
+java -jar target/os-simulator.jar scheduler
+java -jar target/os-simulator.jar benchmark
 ```
 
-On Windows, use `mvnw.cmd clean verify`. In VS Code, open the directory containing `pom.xml` so the Java extension can discover the Maven project and its JUnit 5 tests.
+The Maven Wrapper downloads Maven and dependencies on the first run. On Windows, use `mvnw.cmd clean verify`. The stats demo and both benchmarks finish automatically.
 
-The default demo starts 20 Piggy workers. Each prints `Piggy PASSED` after verifying all 100 KB of its virtual address space. The idle process stays alive after the workers finish. **Press Ctrl+C to stop an interactive demo.** The `stats` demo, the benchmark and the test suite exit automatically.
+## CPU scheduling
 
-## Choose a demo
+Each worker completes one unit of work per turn, then yields or exits. All jobs start ready. The benchmark uses the simulator's actual scheduler and semaphore handoff with the wall-clock timer disabled. The results measure turns, so they can be reproduced on different machines.
 
-Pass a demo name to the JAR, for example `java -jar target/os-simulator.jar pingpong`.
-Every demo accepts an optional replacement policy as its second argument. Choose `random`, `fifo` (the default), `lru` or `clock`. To run the fixed workload with Clock, use `java -jar target/os-simulator.jar stats clock`.
+![First 30 turns of the contended workload. The three background jobs first run on turns 13, 14 and 15 with aging.](docs/scheduler-timeline.svg)
 
-| Name | What to look for |
-| --- | --- |
-| `stats` | Run a fixed paging workload, print the counters and exit. |
-| `piggy` | Twenty workers independently fill and verify their virtual memory. This is the default. |
-| `memory` | A and B read different values at the same virtual address. B sleeps between reads. |
-| `pingpong` | Two processes exchange numbered messages and block while waiting for a reply. |
-| `devices` | A seeded random stream and a temporary file use the same device interface. |
-| `priority` | Two workers with different priorities share the CPU. This demo prints continuously. |
+Each cell identifies one worker. For example, **B2** is the second background worker. The weighted scheduler gives background work a 10% chance when all three queues are ready. Aging gives the oldest ready job the next turn once it has waited 12 turns. Several jobs can cross that threshold together. Round robin takes jobs in the order they joined the ready queues.
 
-Sample output from the memory demo includes both lines below. Scheduling can change their order.
+| Contended workload | Mean response | Mean turnaround | Longest background wait | Waits over 12 turns |
+| --- | ---: | ---: | ---: | ---: |
+| Weighted | 12.00 | 432.20 | 67 | 70 |
+| Aging (default) | 6.60 | 369.40 | 14 | 3 |
+| Round robin | 4.50 | 341.20 | 9 | 0 |
 
-```text
-A wrote: 100, A reads back: 100
-B wrote: 69, B reads back: 69
-```
+Round robin had the shortest waits here. In the mixed workload, the two priority-based policies finished jobs in 50.33 turns on average, compared with 54.83 for round robin. [See all nine measurements](docs/scheduler-results.csv).
 
-## Check the default paging counters
+<details>
+<summary>Workloads, metric definitions and full results</summary>
 
-Run the following after building the JAR. The expected values below use FIFO.
+- **Balanced** runs four background jobs for 16 turns each.
+- **Mixed** runs two realtime jobs for 4 turns each, two interactive jobs for 12 each and two background jobs for 30 each.
+- **Contended** runs four realtime jobs for 64 turns each, three interactive jobs for 48 each and three background jobs for 16 each.
+
+Response counts turns before a job first runs. Turnaround counts turns through completion. A wait counts consecutive turns a ready job spends off the CPU, including its initial wait. The final column counts individual waits longer than 12 turns. A job may have several.
+
+| Workload | Policy | Mean response | Mean turnaround | Max wait | Max background wait | Waits > 12 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| BALANCED | WEIGHTED | 1.50 | 62.50 | 3 | 3 | 0 |
+| BALANCED | AGING | 1.50 | 62.50 | 3 | 3 | 0 |
+| BALANCED | ROUND_ROBIN | 1.50 | 62.50 | 3 | 3 | 0 |
+| MIXED | WEIGHTED | 5.17 | 50.33 | 11 | 11 | 0 |
+| MIXED | AGING | 5.17 | 50.33 | 11 | 11 | 0 |
+| MIXED | ROUND_ROBIN | 2.50 | 54.83 | 5 | 5 | 0 |
+| CONTENDED | WEIGHTED | 12.00 | 432.20 | 67 | 67 | 70 |
+| CONTENDED | AGING | 6.60 | 369.40 | 14 | 14 | 3 |
+| CONTENDED | ROUND_ROBIN | 4.50 | 341.20 | 9 | 9 | 0 |
 
 ```sh
-java -jar target/os-simulator.jar stats
+java -jar target/os-simulator.jar scheduler --seed 404 --csv > target/scheduler.csv
+java -jar target/os-simulator.jar scheduler --seed 404 --timeline > target/timeline.svg
 ```
+
+</details>
+
+## Page replacement
+
+The benchmark replays 10,000 accesses to 64 virtual pages with 16 physical frames and a two-entry translation lookaside buffer (TLB). Each access has a 20% chance of writing. Every policy gets the same sequence within a workload, and the simulator checks every read.
+
+| Page faults | Random replacement | FIFO | LRU | Clock |
+| --- | ---: | ---: | ---: | ---: |
+| Sequential scan | 9,826 | 10,000 | 10,000 | 10,000 |
+| Uniform random access | 7,538 | 7,562 | 7,531 | 7,535 |
+| Locality | 1,547 | 1,537 | 883 | 951 |
+
+The locality workload directs 90% of accesses to eight pages. LRU kept those pages resident more often and skipped 671 writes across 867 evictions. During the sequential scan, FIFO, LRU and Clock evicted pages before the scan returned to them. Random occasionally kept a page long enough for reuse.
+
+<details>
+<summary>Swap activity, writes avoided and TLB hit rates</summary>
+
+Each clean eviction saves one write compared with writing every evicted page. The [full CSV](docs/paging-results.csv) also includes eviction counts, TLB hits and misses.
+
+| Workload | Policy | Faults | Swap reads | Swap writes | Writes avoided | TLB hit rate |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| SEQUENTIAL | RANDOM | 9826 | 9531 | 1994 | 7816 | 0.00% |
+| SEQUENTIAL | FIFO | 10000 | 9702 | 2002 | 7982 | 0.00% |
+| SEQUENTIAL | LRU | 10000 | 9702 | 2002 | 7982 | 0.00% |
+| SEQUENTIAL | CLOCK | 10000 | 9702 | 2002 | 7982 | 0.00% |
+| RANDOM | RANDOM | 7538 | 7305 | 1877 | 5645 | 2.78% |
+| RANDOM | FIFO | 7562 | 7327 | 1885 | 5661 | 2.78% |
+| RANDOM | LRU | 7531 | 7300 | 1875 | 5640 | 2.78% |
+| RANDOM | CLOCK | 7535 | 7299 | 1883 | 5636 | 2.78% |
+| LOCALITY | RANDOM | 1547 | 1265 | 703 | 828 | 19.83% |
+| LOCALITY | FIFO | 1537 | 1257 | 818 | 703 | 19.85% |
+| LOCALITY | LRU | 883 | 599 | 196 | 671 | 19.83% |
+| LOCALITY | CLOCK | 951 | 668 | 266 | 669 | 19.83% |
+
+Change `--seed` to try another sequence or use `--frames 64` to fit all pages in memory and eliminate evictions. The simulator accepts 1 to 1,024 frames.
+
+```sh
+java -jar target/os-simulator.jar benchmark --frames 16 --seed 404 --csv > target/paging.csv
+```
+
+</details>
+
+## Follow a page fault
+
+Use `--trace` on a demo to send numbered events to standard error. The statistics stay on standard output.
+
+```sh
+java -jar target/os-simulator.jar stats --trace 2> target/events.log
+```
+
+In this run, process 1 needs a frame for page 24. Frame 0 still holds a modified page owned by process 2, so the kernel saves that page to swap slot 0 before reusing the frame.
+
+```text
+2094 PAGE_FAULT pid=1 page=24 frame=0
+2095 SWAP_WRITE pid=2 page=0 frame=0 slot=0
+```
+
+<details>
+<summary>Why the default stats demo reports 1,176 faults and 2,100 TLB misses</summary>
 
 Ten workers each write and immediately read a byte on 100 pages. They yield while keeping their
 pages allocated. The initial process fills another 100 pages, forcing 1,100 pages into 1,024
@@ -68,49 +147,36 @@ The numbers above describe this workload only. They serve as a check on future c
 Inside any user process, `os().statistics()` returns an immutable snapshot without incrementing
 the counters. Call `os().statistics().summary()` for the same formatted report.
 
-## Compare page replacement policies
+</details>
 
-Run all four policies on the same three workloads. The first command prints a table. The second exports the full counters, including evictions, TLB hits and misses.
+## Interactive demos
 
-```sh
-java -jar target/os-simulator.jar benchmark
-java -jar target/os-simulator.jar benchmark --frames 16 --seed 404 --csv > paging-results.csv
-```
+Run `java -jar target/os-simulator.jar pingpong` or choose another demo below. **Press Ctrl+C to stop.** An idle process keeps the simulator running after the workers finish.
 
-Each row starts a fresh kernel with a two-entry TLB, its own swap file and no timer interrupts. A single process makes 10,000 accesses to the first byte of one of 64 virtual pages. Each access has a 20% chance of writing. Every policy replays the same sequence for a given workload, and every read is checked against the last value written.
+| Demo | What to watch |
+| --- | --- |
+| `pingpong` | Two processes exchange numbered messages and block while waiting for replies. |
+| `piggy` (default) | Twenty workers each fill and verify 100 KiB of virtual memory. |
+| `memory` | A and B store different values at the same virtual address. |
+| `devices` | A seeded random stream and a file share one interface. |
+| `priority` | Two workers at different priorities share the CPU. This demo prints continuously. |
 
-- **Sequential** cycles through all 64 pages in order.
-- **Random** picks a page uniformly on each access.
-- **Locality** chooses from eight frequently used pages 90% of the time and from the other 56 pages the rest of the time.
+<details>
+<summary>Watch Ping/Pong and Piggy in 10 seconds</summary>
 
-### Measured results
+![Four Ping/Pong exchanges followed by twenty successful Piggy checks](docs/demo.gif)
 
-The [full CSV](docs/paging-results.csv) and this table use 16 physical frames and seed 404. Each clean eviction counts as one swap write avoided compared with writing every evicted page.
+The replay shows captured output at a slower pace for readability. Line numbers are added and Piggy results are arranged in two columns.
 
-| Workload | Policy | Faults | Swap reads | Swap writes | Writes avoided | TLB hit rate |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| SEQUENTIAL | RANDOM | 9826 | 9531 | 1994 | 7816 | 0.00% |
-| SEQUENTIAL | FIFO | 10000 | 9702 | 2002 | 7982 | 0.00% |
-| SEQUENTIAL | LRU | 10000 | 9702 | 2002 | 7982 | 0.00% |
-| SEQUENTIAL | CLOCK | 10000 | 9702 | 2002 | 7982 | 0.00% |
-| RANDOM | RANDOM | 7538 | 7305 | 1877 | 5645 | 2.78% |
-| RANDOM | FIFO | 7562 | 7327 | 1885 | 5661 | 2.78% |
-| RANDOM | LRU | 7531 | 7300 | 1875 | 5640 | 2.78% |
-| RANDOM | CLOCK | 7535 | 7299 | 1883 | 5636 | 2.78% |
-| LOCALITY | RANDOM | 1547 | 1265 | 703 | 828 | 19.83% |
-| LOCALITY | FIFO | 1537 | 1257 | 818 | 703 | 19.85% |
-| LOCALITY | LRU | 883 | 599 | 196 | 671 | 19.83% |
-| LOCALITY | CLOCK | 951 | 668 | 266 | 669 | 19.83% |
+</details>
 
-On the locality workload, LRU reduced page faults by **42.9%** and Clock by **38.5%** relative to Random. LRU skipped 671 writes across 867 evictions. On the sequential scan, FIFO, LRU and Clock evicted pages before the scan returned to them. Random occasionally kept a page long enough for reuse.
+Demos default to FIFO paging and aging. You can supply a paging policy (`fifo`, `random`, `lru` or `clock`) after the demo name and choose a scheduler with `--scheduler` (`aging`, `weighted` or `round_robin`). For example, `java -jar target/os-simulator.jar stats clock --scheduler weighted` runs the fixed demo with Clock and the original scheduler.
 
-These measurements describe one seed and frame count. Try `benchmark --frames 64` to fit every page in memory. All four policies then avoid eviction. Change `--seed` to sample a different sequence. The simulator accepts 1 to 1,024 frames.
-
-## How it works
+## Architecture
 
 ```mermaid
 flowchart TD
-    D["Demos and benchmark"] --> O["OS system calls"]
+    D["Demos and benchmarks"] --> O["OS system calls"]
     O --> K["Kernel"]
     K --> S["Scheduler and process tables"]
     K --> M["Page tables and memory manager"]
@@ -121,64 +187,18 @@ flowchart TD
     V --> R["Random driver"]
 ```
 
-### Source and test layout
+See [DESIGN.md](DESIGN.md) for the semaphore handoff, aging rules, memory isolation and benchmark limits.
 
-| Source directory | Maven output | Contents |
-| --- | --- | --- |
-| `src/main/java/simulator` | `target/classes` | Simulator, runnable demos and benchmark packaged in the JAR |
-| `src/test/java/simulator` | `target/test-classes` | JUnit tests and test helpers, excluded from the JAR |
+## Tests and CI
 
-The `memory` demo runs `MemoryDemoA` and `MemoryDemoB`. Their names distinguish them from JUnit classes such as `PageReplacementTest` and `FrameTableTest`.
-
-### Packages
-
-| Package | Responsibility |
-| --- | --- |
-| `kernel` | System calls, scheduling, process control blocks, cleanup and fault handling |
-| `process` | Java threads, semaphore handoff and cooperative yielding |
-| `memory` | Address translation, frame allocation, two-entry TLB and swap slots |
-| `devices` | VFS handles, file I/O and random streams |
-| `messaging` | Messages and payload copies |
-| `demos` | Startup process and sample programs |
-| `benchmark` | Seeded workloads, replay, data checks and CSV output |
-
-### Scheduling and system calls
-
-The host calls `OS.startup(...)` once. A scheduled `UserlandProcess` uses `os()` to access its own kernel. For example, `os().allocateMemory(1024)` reserves one page. System calls use lower camel case throughout the packaged version.
-
-The scheduler selects among realtime, interactive and background queues. A timer requests a yield every 250 ms. A worker switches when it calls `cooperate()`. Five expired quanta demote a worker by one priority level. Sleeping and waiting for a message also hand control back to the scheduler. If all remaining processes are waiting for messages and no sleeper can wake up, the kernel reports a deadlock.
-
-### Memory and faults
-
-- Each process has 100 virtual pages of 1,024 bytes. The simulated machine defaults to 1,024 physical frames.
-- Allocation rounds positive sizes up to whole pages. A nonpositive size or insufficient contiguous space returns `-1`.
-- Freeing requires an aligned pointer, a positive size and an entirely allocated range. Invalid requests return `false` and leave the range unchanged.
-- A TLB miss asks the kernel for a translation. A page without a frame needs a zero-filled frame or a reload from swap. The kernel clears cached translations on a process switch or successful free.
-- The memory manager takes a free frame first. Once memory fills, the policy chooses among all resident frames, including those of the requesting process. The kernel invalidates cached translations to the evicted frame before reuse.
-- Every write sets the dirty bit, including writes on TLB hits. A dirty eviction writes the page into a new or existing swap slot. A clean page can be reconstructed from zeros or its existing disk copy. Freeing memory and exiting release the associated slots.
-- A bad address, missing mapping or invalid device ID terminates the caller and logs a stack trace. Exit releases descriptors, frames and swap slots. The file can remain at its largest size while slots are reused.
-
-### How a frame is chosen
-
-| Policy | Victim selection |
-| --- | --- |
-| Random | Pick a frame uniformly with a seeded random generator independent of TLB replacement. |
-| FIFO | Evict the earliest loaded page. Reads and writes leave the load order unchanged. |
-| LRU | Evict the page with the oldest access. Each access advances a logical counter, including TLB hits. |
-| Clock | Move a circular hand past recently used frames, clearing their reference bits. Evict the first frame with a clear bit. |
-
-FIFO and LRU scan the frame table on eviction. This keeps their ordering easy to inspect at the cost of a linear scan. Clock keeps its position between evictions and uses one reference bit per frame for its decision.
-
-## Run focused tests
+Maven packages `src/main/java` into the JAR and compiles JUnit tests from `src/test/java` separately. GitHub Actions runs the test suite on Java 17 and 21 and compares regenerated CSVs and the timeline against the files in `docs/`.
 
 ```sh
-./mvnw test
-./mvnw -Dtest=SchedulerTest test
-./mvnw -Dtest=StatisticsTest,SwapTest test
-./mvnw -Dtest=FaultTest,SwapTest test
+./mvnw -Dtest=SchedulingPolicyTest,SchedulerBenchmarkTest test
+./mvnw -Dtest=EventTraceTest,StatisticsTest,FaultTest test
 ./mvnw -Dtest=FrameTableTest,PageReplacementTest,PagingBenchmarkTest test
 ```
 
-JUnit tests use seeded random generators, a controllable clock, explicit timer ticks and temporary files. The threaded integration tests exercise the real semaphore handoff. Maven writes the results to `target/surefire-reports/`.
+---
 
-`SwapTest` keeps 1,100 pages live against 1,024 frames. It checks 76 swap slots in each of five rounds, verifies reloaded data and checks that both freeing pages and exiting processes return their slots. Run this test to exercise paging even when the Piggy workers finish one at a time.
+I used Astra to help make this README clearer and easier to read.

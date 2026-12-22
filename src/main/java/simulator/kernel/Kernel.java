@@ -6,6 +6,7 @@ import simulator.memory.MemoryManager;
 import simulator.memory.PagingConfig;
 import simulator.messaging.KernelMessage;
 import simulator.process.UserlandProcess;
+import simulator.trace.EventTrace;
 
 import java.io.PrintStream;
 import java.nio.file.Path;
@@ -23,6 +24,7 @@ final class Kernel {
     final MemoryManager memory;
     final VFS vfs = new VFS();
     private final OS os;
+    private final EventTrace trace;
     private final Semaphore requests = new Semaphore(0);
     private final PrintStream errors;
     private Runnable pending;
@@ -44,11 +46,16 @@ final class Kernel {
     }
 
     Kernel(Scheduler scheduler, PagingConfig paging, Path swapPath, PrintStream errors) {
+        this(scheduler, paging, swapPath, errors, EventTrace.OFF);
+    }
+
+    Kernel(Scheduler scheduler, PagingConfig paging, Path swapPath, PrintStream errors, EventTrace trace) {
         this.scheduler = scheduler;
+        this.trace = Objects.requireNonNull(trace);
         this.errors = errors;
         // TLB replacement draws never consume the page victim generator's stream.
         hardware = new Hardware(new Random(paging.seed() ^ 0x544C42L), paging);
-        memory = new MemoryManager(hardware, vfs, swapPath);
+        memory = new MemoryManager(hardware, vfs, swapPath, trace);
         os = new OS(this);
     }
 
@@ -72,8 +79,11 @@ final class Kernel {
                         throw new IllegalStateException("All remaining processes are waiting for messages");
                     }
                     // Compare actual dispatches, including a wake-up after an idle interval.
-                    if (previousPid != -1 && previousPid != caller.pid) contextSwitches++;
-                    previousPid = caller.pid;
+                    if (previousPid != caller.pid) {
+                        if (previousPid != -1) contextSwitches++;
+                        trace.dispatch(previousPid, caller.pid);
+                        previousPid = caller.pid;
+                    }
                     caller.program.resume();
                     requests.acquire();
                     handleCall(caller);
@@ -114,13 +124,14 @@ final class Kernel {
 
     // The semaphore transfers ownership of the request to the kernel. A blocked
     // process keeps its own result even when other processes issue calls.
-    <T> T call(Supplier<T> action) {
+    <T> T call(String name, Supplier<T> action) {
         checkCaller();
-        UserlandProcess caller = scheduler.current().program;
+        PCB caller = scheduler.current();
         systemCalls++;
+        trace.syscall(caller.pid, name);
         Request<T> request = new Request<>(action);
         submit(request);
-        caller.pause();
+        caller.program.pause();
         return request.result;
     }
 
@@ -149,6 +160,7 @@ final class Kernel {
             if (device >= 0) vfs.close(device);
         }
         memory.freeAll(process.pages);
+        trace.exit(process.pid);
         scheduler.exit();
         process.program.terminate();
     }

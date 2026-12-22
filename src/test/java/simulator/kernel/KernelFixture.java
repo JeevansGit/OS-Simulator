@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 import simulator.memory.PagingConfig;
 import simulator.process.UserlandProcess;
+import simulator.trace.EventTrace;
 
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
@@ -22,6 +23,7 @@ abstract class KernelFixture {
     final ByteArrayOutputStream errors = new ByteArrayOutputStream();
     final AtomicReference<Throwable> failure = new AtomicReference<>();
     PagingConfig paging = PagingConfig.defaults();
+    EventTrace trace = EventTrace.OFF;
     Kernel kernel;
 
     // JUnit runs on the kernel thread. Relay assertion failures from process
@@ -55,7 +57,7 @@ abstract class KernelFixture {
     void runWithFault(Consumer<OS> program) {
         boolean[] completed = {false};
         try (PrintStream log = new PrintStream(errors)) {
-            kernel = new Kernel(scheduler, paging, directory.resolve("swapfile"), log);
+            kernel = new Kernel(scheduler, paging, directory.resolve("swapfile"), log, trace);
             kernel.run(new Worker(os -> {
                 program.accept(os);
                 completed[0] = true;

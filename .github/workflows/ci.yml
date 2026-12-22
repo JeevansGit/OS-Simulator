@@ -1,0 +1,39 @@
+name: Java CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build and test (JDK ${{ matrix.java }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ['17', '21']
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ matrix.java }}
+          cache: maven
+      - name: Run JUnit and package the simulator
+        run: ./mvnw --batch-mode --no-transfer-progress clean verify
+      - name: Reproduce the published benchmarks
+        run: |
+          java -jar target/os-simulator.jar scheduler --csv > target/scheduler-results.csv
+          diff -u docs/scheduler-results.csv target/scheduler-results.csv
+          java -jar target/os-simulator.jar scheduler --timeline > target/scheduler-timeline.svg
+          diff -u docs/scheduler-timeline.svg target/scheduler-timeline.svg
+          java -jar target/os-simulator.jar benchmark --csv > target/paging-results.csv
+          diff -u docs/paging-results.csv target/paging-results.csv
