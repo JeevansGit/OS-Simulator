@@ -2,6 +2,8 @@ package simulator.devices;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.file.Path;
 import java.util.Random;
@@ -26,6 +28,28 @@ class VFSTest {
             assertEquals(0, vfs.read(file, 1).length);
             vfs.close(file);
             assertEquals(file, vfs.open("random 5"));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"random", "file"})
+    void checksReadBoundsBeforeConsumingData(String driver, @TempDir Path directory) {
+        byte[] expected = new byte[VFS.MAX_READ_BYTES];
+        new Random(1234).nextBytes(expected);
+        try (VFS vfs = new VFS()) {
+            boolean file = driver.equals("file");
+            int id = vfs.open(file ? "file " + directory.resolve("input.bin") : "random 1234");
+            assertTrue(id >= 0);
+            if (file) {
+                assertEquals(expected.length, vfs.write(id, expected));
+                vfs.seek(id, 0);
+            }
+
+            for (int size : new int[]{Integer.MIN_VALUE, -1, VFS.MAX_READ_BYTES + 1, Integer.MAX_VALUE}) {
+                assertThrows(IllegalArgumentException.class, () -> vfs.read(id, size));
+            }
+            assertEquals(0, vfs.read(id, 0).length);
+            assertArrayEquals(expected, vfs.read(id, VFS.MAX_READ_BYTES));
         }
     }
 

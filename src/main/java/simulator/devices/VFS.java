@@ -1,10 +1,15 @@
 package simulator.devices;
 
+import simulator.memory.Hardware;
+import simulator.memory.PageTable;
+
 import java.util.Map;
 
 /** Maps each open handle to a driver and that driver's local handle. */
 public final class VFS implements Device, AutoCloseable {
     public static final int CAPACITY = 10;
+    // A single read can return at most one process's address space.
+    public static final int MAX_READ_BYTES = PageTable.PAGE_COUNT * Hardware.PAGE_SIZE;
 
     private record Handle(Device device, int id) {}
 
@@ -42,6 +47,16 @@ public final class VFS implements Device, AutoCloseable {
             handle.device.close(handle.id);
             handles[id] = null;
         }
+    }
+
+    // Validate before either driver allocates a host array. An invalid request
+    // then follows the kernel's normal per-process fault path.
+    static byte[] allocateReadBuffer(int size) {
+        if (size < 0 || size > MAX_READ_BYTES) {
+            throw new IllegalArgumentException(
+                    "Invalid read size " + size + " (expected 0.." + MAX_READ_BYTES + ")");
+        }
+        return new byte[size];
     }
 
     @Override

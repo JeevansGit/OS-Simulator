@@ -3,6 +3,7 @@ package simulator.kernel;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import simulator.process.UserlandProcess;
 
 import java.util.Random;
@@ -48,6 +49,34 @@ class SchedulerTest {
         clock.advanceTo(100);
         scheduler.switchProcess();
         assertSame(first, scheduler.current());
+    }
+
+    @ParameterizedTest
+    @EnumSource(SchedulingPolicy.class)
+    void waitsOnlyWhenNoJobIsReadyAndWakesTheEarliestSleeper(SchedulingPolicy policy) {
+        Scheduler queues = new Scheduler(new Random(17), clock, clock::advanceTo, policy);
+        PCB late = queues.create(new Stub(), BACKGROUND);
+        PCB early = queues.create(new Stub(), BACKGROUND);
+        queues.switchProcess();
+        assertSame(late, queues.current());
+
+        queues.sleep(100);
+        queues.awaitSleeper();
+        assertSame(early, queues.current());
+        assertEquals(0, clock.millis(), "Ready work must run immediately");
+
+        queues.sleep(30);
+        assertNull(queues.current());
+        queues.awaitSleeper();
+        assertSame(early, queues.current());
+        assertEquals(30, clock.millis());
+
+        queues.exit();
+        queues.awaitSleeper();
+        assertSame(late, queues.current());
+        assertEquals(100, clock.millis());
+        queues.exit();
+        assertFalse(queues.hasProcesses());
     }
 
     @Test
